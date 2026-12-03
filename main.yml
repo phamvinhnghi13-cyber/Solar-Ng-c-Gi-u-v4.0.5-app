@@ -1,0 +1,155 @@
+name: Build Solar Ngoc Giau APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Capacitor & Android
+        run: |
+          mkdir -p www
+          if [ -f index.html ]; then cp -f index.html www/index.html; fi
+          if [ ! -f www/index.html ]; then
+            echo "ERROR: Khong tim thay index.html trong repo!"
+            exit 1
+          fi
+          cat << 'EOF' > package.json
+          {
+            "name": "solar-ngoc-giau-pro",
+            "version": "4.0.4",
+            "private": true,
+            "dependencies": {
+              "@capacitor/android": "^7.0.0",
+              "@capacitor/cli": "^7.0.0",
+              "@capacitor/core": "^7.0.0"
+            }
+          }
+          EOF
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.solarngocgiau.pro",
+            "appName": "Solar Ngoc Giau PRO",
+            "webDir": "www",
+            "android": {
+              "allowMixedContent": true
+            },
+            "plugins": {
+              "CapacitorHttp": {
+                "enabled": true
+              }
+            }
+          }
+          EOF
+          npm install
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Enable Internet, Network & Notification Permissions
+        run: |
+          python3 - << 'PY'
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              xml = f.read()
+
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.CAMERA",
+          ]
+          for p in perms:
+              if p not in xml:
+                  xml = xml.replace("<application", f'<uses-permission android:name="{p}" />\n    <application', 1)
+
+          if "usesCleartextTraffic" not in xml:
+              xml = xml.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(xml)
+          print("Updated AndroidManifest.xml successfully!")
+          PY
+
+      - name: Generate App Icon from Logo
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip install --break-system-packages pillow
+          python3 - << 'PY'
+          import base64, io, os, re
+          from PIL import Image, ImageDraw
+
+          with open("www/index.html", "r", encoding="utf-8") as f:
+              html = f.read()
+
+          m = re.search(r'class="brand-logo"\s+src="data:image/png;base64,([^"]+)"', html)
+          if not m:
+              raise SystemExit("Khong tim thay logo base64 trong index.html")
+
+          img = Image.open(io.BytesIO(base64.b64decode(m.group(1)))).convert("RGBA")
+
+          densities = {
+              "mdpi": (48, 108),
+              "hdpi": (72, 162),
+              "xhdpi": (96, 216),
+              "xxhdpi": (144, 324),
+              "xxxhdpi": (192, 432),
+          }
+
+          res_dir = "android/app/src/main/res"
+          for name, (sz, fg_sz) in densities.items():
+              d = os.path.join(res_dir, f"mipmap-{name}")
+              os.makedirs(d, exist_ok=True)
+
+              sq = Image.new("RGBA", (sz, sz), (255, 255, 255, 255))
+              logo_sq = img.resize((sz, sz), Image.LANCZOS)
+              sq.paste(logo_sq, (0, 0), logo_sq)
+              sq.save(os.path.join(d, "ic_launcher.png"))
+
+              mask = Image.new("L", (sz, sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, sz, sz), fill=255)
+              rd = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+              rd.paste(sq, (0, 0), mask)
+              rd.save(os.path.join(d, "ic_launcher_round.png"))
+
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (0, 0, 0, 0))
+              inner = int(fg_sz * 0.68)
+              pad = (fg_sz - inner) // 2
+              logo_fg = img.resize((inner, inner), Image.LANCZOS)
+              fg.paste(logo_fg, (pad, pad), logo_fg)
+              fg.save(os.path.join(d, "ic_launcher_foreground.png"))
+
+          bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          os.makedirs(os.path.dirname(bg_xml), exist_ok=True)
+          with open(bg_xml, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n')
+          print("Generated Android app icons successfully!")
+          PY
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Solar-Ngoc-Giau-PRO-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
